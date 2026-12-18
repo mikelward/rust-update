@@ -72,10 +72,17 @@ test("the App token is minted from env, scoped explicitly to contents and pull-r
 });
 
 test("every GH_TOKEN in the publish job prefers a PAT, then the minted App token, then github.token", () => {
+  // Every one but the credential check's own skips a credential that check
+  // found dead, falling back to github.token (publish-step.test.js runs it).
   const ghTokenLines = [...workflow.matchAll(/GH_TOKEN: (\$\{\{[^\n]*\}\})/g)].map((m) => m[1]);
   assert.ok(ghTokenLines.length >= 2, "expected at least two GH_TOKEN assignments in the publish job");
   for (const line of ghTokenLines) {
-    assert.match(line, /env\.PAT \|\| steps\.app-token\.outputs\.token \|\| github\.token/, `GH_TOKEN did not prefer PAT, then the App token, found: ${line}`);
+    if (line === "${{ env.PAT || steps.app-token.outputs.token }}") continue;
+    assert.equal(
+      line,
+      "${{ steps.credential.outputs.rejected != 'true' && (env.PAT || steps.app-token.outputs.token) || github.token }}",
+      `GH_TOKEN did not prefer PAT, then the App token, then github.token: ${line}`,
+    );
   }
 });
 
