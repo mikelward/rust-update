@@ -41,6 +41,11 @@
 
 ## Decisions needing review
 
+- **A dead batch credential falls back to GITHUB_TOKEN** (2026-12-18, ported
+  from npm-update): a 401 from the PAT or App token opens the PR as
+  GITHUB_TOKEN with a warning in the body, rather than failing the run. The
+  alternative was failing loudly, which is what happened for weeks unseen.
+
 Recorded at creation (2026-08-18) so they get a human look:
 
 - **Lockfile-only updates.** `Cargo.toml` is never touched; a newer

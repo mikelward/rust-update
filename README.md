@@ -11,9 +11,10 @@ on Cargo workspaces (root, mesh).
 Once a week (the consumer owns the cron), the workflow refreshes `Cargo.lock`
 via `cargo update` — every package moves to the newest eligible **stable**
 release **within its semver-compatible range** — runs the consumer's own
-checks against the result, and opens one batched pull request — assigned to
-the repo owner, with auto-merge armed so a clean batch lands once the
-consumer's required checks pass.
+checks against the result, and opens one batched pull request with
+auto-merge armed, so a clean batch lands once the consumer's required checks
+pass. Only a batch that needs a human (failing checks or no auto-merge) is
+assigned to the repo owner, so a clean one sends no notification.
 
 - **No breaking moves, direct or transitive.** Cargo's caret rule is the
   boundary: a new major — or a new minor at 0.x, or anything at 0.0.x — is a
@@ -139,6 +140,10 @@ App installation instead; see [`docs/GITHUB_APP.md`](docs/GITHUB_APP.md).
 `token` takes priority if both are set. Providing `app-id` without
 `app-private-key`, or vice versa, is refused: a partial credential mints no
 token.
+A credential GitHub rejects (HTTP 401: an expired or revoked PAT) no
+longer fails the batch: it opens its pull request as GITHUB_TOKEN instead,
+dispatching `ci-workflow` if set, and says at the top of the body where to
+renew it.
 
 What a consumer must already have: a committed `Cargo.lock`, `target/` in
 `.gitignore` (the tree check refuses anything else the build drops in the

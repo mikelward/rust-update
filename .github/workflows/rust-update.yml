@@ -794,9 +794,37 @@ jobs:
           cd -- "$(dirname -- "$LOCKFILE")"
           cargo metadata --locked --format-version 1 --manifest-path Cargo.toml > /dev/null
 
+      # A stored PAT expires or is revoked and nothing else here notices: from
+      # 2026-11-21 every consumer's batch died at its first push with "Invalid
+      # username or token", one red scheduled run a week that nobody read, and
+      # weeks of updates (security fixes included) never opened a PR (the
+      # npm-update twin found it). So ask GitHub first. A 401 means the
+      # credential itself is dead, and the batch falls back to GITHUB_TOKEN --
+      # whose PR the CI dispatch below already covers -- and says so at the
+      # top of the body. Anything else (a network or API failure) stops the
+      # run rather than guessing which credential to use.
+      - name: Check the batch credential still works
+        id: credential
+        if: env.PAT != '' || steps.app-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ env.PAT || steps.app-token.outputs.token }}
+        run: |
+          set -uo pipefail
+          err=$(mktemp)
+          if gh api "repos/${GITHUB_REPOSITORY}" --jq .id >/dev/null 2>"$err"; then
+            echo 'rejected=false' >> "$GITHUB_OUTPUT"
+          elif grep -q 'HTTP 401' "$err"; then
+            echo "::warning::GitHub rejected the batch credential (HTTP 401): it has expired or been revoked. Opening this batch's PR as GITHUB_TOKEN instead; renew the credential in this repository's environment."
+            echo 'rejected=true' >> "$GITHUB_OUTPUT"
+          else
+            cat "$err" >&2
+            echo "::error::Could not check the batch credential (not a 401, so not a dead token) -- stopping rather than guessing which credential to use."
+            exit 1
+          fi
+
       - name: Stop if the default branch moved while the checks ran
         env:
-          GH_TOKEN: ${{ env.PAT || steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (env.PAT || steps.app-token.outputs.token) || github.token }}
           # Data, not script text — an apostrophe is legal in a git ref
           # name.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -815,7 +843,7 @@ jobs:
 
       - name: Open the pull request
         env:
-          GH_TOKEN: ${{ env.PAT || steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (env.PAT || steps.app-token.outputs.token) || github.token }}
           LOCKFILE: ${{ inputs.lockfile }}
           # As a git pathspec the lockfile path is data too: `git add` with
           # a filename carrying pathspec syntax (`*`, `?`) would otherwise
@@ -832,7 +860,11 @@ jobs:
           # token attempt opened; the script below derives the real
           # nondefault_opened_pr from this plus whether it pushed or
           # created the PR itself.
-          NONDEFAULT_TOKEN_USED: ${{ env.PAT != '' || steps.app-token.outputs.token != '' }}
+          NONDEFAULT_TOKEN_USED: ${{ steps.credential.outputs.rejected != 'true' && (env.PAT != '' || steps.app-token.outputs.token != '') }}
+          # A credential the check step found dead: the body says so, and
+          # where to renew it.
+          CREDENTIAL_REJECTED: ${{ steps.credential.outputs.rejected == 'true' }}
+          CREDENTIAL_ENVIRONMENT: ${{ inputs.environment }}
           # Always GITHUB_TOKEN, never the App token: this step's own
           # GH_TOKEN prefers the App's installation token when one was
           # minted, but the Actions API read below needs Actions:Read,
@@ -1011,6 +1043,21 @@ jobs:
           nondefault_opened_pr=false
           if [ "$NONDEFAULT_TOKEN_USED" = 'true' ] && { [ "$adopt" != true ] || [ "$pr_opened_here" = true ]; }; then
             nondefault_opened_pr=true
+          elif [ "$pr_opened_here" != true ]; then
+            # A PR an earlier attempt opened: who opened it is on the PR
+            # itself. Anyone but GITHUB_TOKEN's bot started its own
+            # `pull_request` round when it opened it, so a dispatch would
+            # only run CI twice, and "CI was not started" would be false
+            # (stopdash#1774, 2026-12-18: two dispatched runs, the second
+            # adopted the App's PR). An unreadable author dispatches, the
+            # cheaper mistake.
+            if pr_author=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/$pr" --jq .user.login); then
+              if [ -n "$pr_author" ] && [ "$pr_author" != 'github-actions[bot]' ]; then
+                nondefault_opened_pr=true
+              fi
+            else
+              echo "::warning::Could not read who opened PR #$pr; dispatching CI in case nothing else starts it."
+            fi
           fi
 
           # Clear any stale auto-merge from a prior attempt NOW, before the
@@ -1048,6 +1095,20 @@ jobs:
           fi
 
           {
+            if [ "$CREDENTIAL_REJECTED" = true ]; then
+              # An empty `environment` input reads the repository's own
+              # secrets, so name whichever place the credential came from.
+              if [ -n "${CREDENTIAL_ENVIRONMENT:-}" ]; then
+                where="this repository's \`$CREDENTIAL_ENVIRONMENT\` environment"
+              else
+                where="this repository's secrets"
+              fi
+              echo '> [!WARNING]'
+              echo '> **The batch credential has expired or been revoked** (GitHub answered'
+              echo '> HTTP 401), so this PR was opened as `GITHUB_TOKEN`. Renew it in'
+              echo "> $where, or every batch keeps falling back like this one."
+              echo
+            fi
             echo 'Every locked dependency moved to the newest eligible stable release'
             echo '**within its semver-compatible range** (Cargo'"'"'s caret rule: same major,'
             echo 'same minor at 0.x). No breaking moves, direct or transitive — those need'
@@ -1097,15 +1158,6 @@ jobs:
           done
           if [ "$edited" != true ]; then
             echo "::warning::Could not publish the PR body for #$pr; it still carries the placeholder."
-          fi
-
-          # Put it in front of a human — an unattended weekly PR nobody is
-          # assigned to is exactly the PR that goes unnoticed. Non-fatal: an
-          # opened-but-unassigned PR is recoverable.
-          reviewer='${{ github.repository_owner }}'
-          if ! gh pr edit "$pr" --add-assignee "$reviewer" --add-reviewer "$reviewer"; then
-            echo "Could not assign or request review from @$reviewer — the PR is open and needs a look." \
-              >> "$GITHUB_STEP_SUMMARY"
           fi
 
           # mesh#533, the first PR this workflow ever opened under the
@@ -1182,6 +1234,7 @@ jobs:
           # credential is asked to cover it — a third permission
           # (Administration: read) just for this one diagnostic query isn't
           # worth the extra grant.
+          auto_merge=false
           strict=$(GH_TOKEN="$DEFAULT_TOKEN" gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/rules/branches/$(printf %s "$DEFAULT_BRANCH" | jq -sRr @uri)" \
             | jq '[.[][] | select(.type == "required_status_checks")
                          | .parameters.strict_required_status_checks_policy] | any') || strict=false
@@ -1194,7 +1247,9 @@ jobs:
             # otherwise be what a thin ruleset auto-merges. With the pin,
             # that race makes this command fail — and then the PR simply has
             # no auto-merge and waits for a human.
-            if ! gh pr merge --auto --rebase --match-head-commit "$validated_head" "$pr"; then
+            if gh pr merge --auto --rebase --match-head-commit "$validated_head" "$pr"; then
+              auto_merge=true
+            else
               echo 'Could not arm auto-merge — the PR is open and waits for a manual merge.' \
                 >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -1206,4 +1261,21 @@ jobs:
             echo 'Checks failed, so auto-merge was deliberately not armed (and any earlier arming was cleared).' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Auto-merge was not armed: the base branch ruleset does not require branches to be up to date, so a base advance while auto-merge waited could merge this lockfile against manifests it was never resolved with. Merge manually, or add the strict status-check policy to the ruleset.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # Put it in front of a human only when one has to act: the checks
+          # failed, a review flagged it, or nothing will merge it on its own.
+          # A clean batch with auto-merge armed lands by itself, and assigning
+          # it anyway sent a notification for every batch once the App, not
+          # the owner's PAT, opened them (2026-12-18) -- GitHub had dropped
+          # the owner's self-request silently. Non-fatal: an
+          # opened-but-unassigned PR is recoverable. Armed is not enough when
+          # nothing started CI: the required checks then wait on a person,
+          # and auto-merge with them (Codex, rust-update#44).
+          if [ "$auto_merge" != true ] || { [ "$nondefault_opened_pr" != 'true' ] && [ "$ci_started" != true ]; }; then
+            reviewer="$GITHUB_REPOSITORY_OWNER"
+            if ! gh pr edit "$pr" --add-assignee "$reviewer" --add-reviewer "$reviewer"; then
+              echo "Could not assign or request review from @$reviewer — the PR is open and needs a look." \
+                >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
