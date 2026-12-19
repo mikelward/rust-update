@@ -137,7 +137,8 @@ requests it opens never hit the approval gate in the first place, and
 one-time setup — the currently used path (see `TODO.md`). Two further
 optional secrets, `app-id` and `app-private-key`, do the same via a GitHub
 App installation instead; see [`docs/GITHUB_APP.md`](docs/GITHUB_APP.md).
-`token` takes priority if both are set. Providing `app-id` without
+The App takes priority if both are set, so a leftover PAT that has since
+expired can't shadow a working App. Providing `app-id` without
 `app-private-key`, or vice versa, is refused: a partial credential mints no
 token.
 A credential GitHub rejects (HTTP 401: an expired or revoked PAT) no

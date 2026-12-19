@@ -561,10 +561,9 @@ jobs:
       # A partial credential mints no token either way; refuse it explicitly
       # rather than silently falling back to GITHUB_TOKEN, which would read
       # as "the App is wired up" while actually still hitting the approval
-      # gate docs/GITHUB_APP.md describes. Skipped once a token is set: the
-      # App path is irrelevant then (PAT takes priority — see the GH_TOKEN
-      # resolution below), so a leftover half-removed app-id from a PAT
-      # migration must not fail a run it can no longer affect.
+      # gate docs/GITHUB_APP.md describes. Skipped once a PAT is set: the
+      # PAT is then what GH_TOKEN falls back to, so a leftover half-removed
+      # app-id from a migration must not fail a run the PAT can still serve.
       - name: Refuse a half-supplied App credential
         if: env.PAT == '' && (env.APP_ID == '') != (env.APP_PRIVATE_KEY == '')
         run: |
@@ -578,12 +577,13 @@ jobs:
       # consumer's own on: pull_request workflows — including this job's
       # own dispatch fallback below, which the App token's identity being a
       # real collaborator makes unnecessary. Not pinned by SHA yet — see
-      # TODO.md. Skipped when a token is set: PAT takes priority, so minting
-      # an App installation token that GH_TOKEN resolution would then
-      # discard unused is a needless credential mint.
+      # TODO.md. # The App takes priority over a PAT: a PAT expires, and a repository
+      # moved to the App can still hold the old one -- tried first, that dead
+      # PAT sent every batch to GITHUB_TOKEN, which may not open pull requests
+      # at all (five Gradle consumers, 2026-12-19).
       - name: Mint a GitHub App installation token
         id: app-token
-        if: env.PAT == '' && env.APP_ID != ''
+        if: env.APP_ID != '' && env.APP_PRIVATE_KEY != ''
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ env.APP_ID }}
@@ -807,7 +807,7 @@ jobs:
         id: credential
         if: env.PAT != '' || steps.app-token.outputs.token != ''
         env:
-          GH_TOKEN: ${{ env.PAT || steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || env.PAT }}
         run: |
           set -uo pipefail
           err=$(mktemp)
@@ -824,7 +824,7 @@ jobs:
 
       - name: Stop if the default branch moved while the checks ran
         env:
-          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (env.PAT || steps.app-token.outputs.token) || github.token }}
+          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (steps.app-token.outputs.token || env.PAT) || github.token }}
           # Data, not script text — an apostrophe is legal in a git ref
           # name.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -843,7 +843,7 @@ jobs:
 
       - name: Open the pull request
         env:
-          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (env.PAT || steps.app-token.outputs.token) || github.token }}
+          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (steps.app-token.outputs.token || env.PAT) || github.token }}
           LOCKFILE: ${{ inputs.lockfile }}
           # As a git pathspec the lockfile path is data too: `git add` with
           # a filename carrying pathspec syntax (`*`, `?`) would otherwise
