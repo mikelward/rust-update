@@ -35,7 +35,7 @@
   contributions** — a PAT's blast radius matters more once people other than
   the owner have any access to the repository or its Actions logs.
   Reversible without a workflow change: both paths are already wired into
-  `rust-update.yml` (`token` takes priority over `app-id`/`app-private-key`
+  `rust-update.yml` (`app-id`/`app-private-key` take priority over `token`
   if both are set), so reverting is re-pointing a consumer's `secrets:`
   block, not touching the reusable workflow.
 

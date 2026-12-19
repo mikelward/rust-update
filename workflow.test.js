@@ -52,11 +52,11 @@ test("a half-supplied App credential is refused through env, never secrets, in i
   assert.doesNotMatch(workflow, /if:\s*\(secrets\.app-id/, "the refusal step must not test secrets.app-id directly");
 });
 
-test("the App token mint is skipped once a PAT is set, even with a full App credential", () => {
-  // Minting an installation token that GH_TOKEN resolution then discards
-  // unused (PAT takes priority) is a needless credential mint — skip the
-  // step entirely rather than mint-and-ignore.
-  assert.match(workflow, /if: env\.PAT == '' && env\.APP_ID != ''/, "the mint step's if: must require env.PAT == '' before env.APP_ID != ''");
+test("the App token is minted whenever the full App credential is set, a PAT or not", () => {
+  // The App outranks a PAT: a repository moved to the App can still hold
+  // its old, expired PAT, and skipping the mint for it sent every batch to
+  // GITHUB_TOKEN (five Gradle consumers, 2026-12-19).
+  assert.match(workflow, /if: env\.APP_ID != '' && env\.APP_PRIVATE_KEY != ''\n\s*uses: actions\/create-github-app-token/, "the mint step must run on a full App credential alone");
 });
 
 test("the App token is minted from env, scoped explicitly to contents and pull-requests", () => {
@@ -71,17 +71,17 @@ test("the App token is minted from env, scoped explicitly to contents and pull-r
   assert.match(workflow, /permission-pull-requests: write/, "the minted token must be scoped to permission-pull-requests explicitly");
 });
 
-test("every GH_TOKEN in the publish job prefers a PAT, then the minted App token, then github.token", () => {
+test("every GH_TOKEN in the publish job prefers the minted App token, then a PAT, then github.token", () => {
   // Every one but the credential check's own skips a credential that check
   // found dead, falling back to github.token (publish-step.test.js runs it).
   const ghTokenLines = [...workflow.matchAll(/GH_TOKEN: (\$\{\{[^\n]*\}\})/g)].map((m) => m[1]);
   assert.ok(ghTokenLines.length >= 2, "expected at least two GH_TOKEN assignments in the publish job");
   for (const line of ghTokenLines) {
-    if (line === "${{ env.PAT || steps.app-token.outputs.token }}") continue;
+    if (line === "${{ steps.app-token.outputs.token || env.PAT }}") continue;
     assert.equal(
       line,
-      "${{ steps.credential.outputs.rejected != 'true' && (env.PAT || steps.app-token.outputs.token) || github.token }}",
-      `GH_TOKEN did not prefer PAT, then the App token, then github.token: ${line}`,
+      "${{ steps.credential.outputs.rejected != 'true' && (steps.app-token.outputs.token || env.PAT) || github.token }}",
+      `GH_TOKEN did not prefer the App token, then the PAT, then github.token: ${line}`,
     );
   }
 });
