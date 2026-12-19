@@ -1,6 +1,6 @@
 # rust-update
 
-Weekly Cargo dependency batches for mikelward's Rust repos, as a reusable
+Daily Cargo dependency batches for mikelward's Rust repos, as a reusable
 GitHub Actions workflow — the Rust sibling of
 [npm-update](https://github.com/mikelward/npm-update) and
 [gradle-update](https://github.com/mikelward/gradle-update), for repos built
@@ -8,13 +8,16 @@ on Cargo workspaces (root, mesh).
 
 ## What it does
 
-Once a week (the consumer owns the cron), the workflow refreshes `Cargo.lock`
+Once a day (the consumer owns the cron), the workflow refreshes `Cargo.lock`
 via `cargo update` — every package moves to the newest eligible **stable**
 release **within its semver-compatible range** — runs the consumer's own
 checks against the result, and opens one batched pull request with
 auto-merge armed, so a clean batch lands once the consumer's required checks
 pass. Only a batch that needs a human (failing checks or no auto-merge) is
-assigned to the repo owner, so a clean one sends no notification.
+assigned to the repo owner, so a clean one sends no notification. Opening a batch closes
+any earlier batch PR still open and deletes its branch, unless that PR
+carries a commit not authored by a bot (a hand fix), so a blocked batch
+leaves one open PR rather than one a day.
 
 - **No breaking moves, direct or transitive.** Cargo's caret rule is the
   boundary: a new major — or a new minor at 0.x, or anything at 0.0.x — is a
@@ -99,7 +102,7 @@ A consumer keeps one small caller workflow, e.g.
 name: Dependency update
 on:
   schedule:
-    - cron: '17 6 * * 6'   # Saturdays, off the congested top of the hour
+    - cron: '17 6 * * *'   # daily, off the congested top of the hour
   workflow_dispatch:
 permissions: {}
 concurrency:

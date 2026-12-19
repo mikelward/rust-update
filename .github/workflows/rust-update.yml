@@ -1,6 +1,6 @@
 name: Dependency update
 
-# One batched Cargo dependency PR per week, as a REUSABLE workflow — the Rust
+# One batched Cargo dependency PR per day, as a REUSABLE workflow — the Rust
 # sibling of npm-update and gradle-update, consumed with:
 #
 #   uses: mikelward/rust-update/.github/workflows/rust-update.yml@main
@@ -577,7 +577,8 @@ jobs:
       # consumer's own on: pull_request workflows — including this job's
       # own dispatch fallback below, which the App token's identity being a
       # real collaborator makes unnecessary. Not pinned by SHA yet — see
-      # TODO.md. # The App takes priority over a PAT: a PAT expires, and a repository
+      # TODO.md.
+      # The App takes priority over a PAT: a PAT expires, and a repository
       # moved to the App can still hold the old one -- tried first, that dead
       # PAT sent every batch to GITHUB_TOKEN, which may not open pull requests
       # at all (five Gradle consumers, 2026-12-19).
@@ -882,8 +883,8 @@ jobs:
           LOCKFILE_SHA: ${{ needs.update.outputs.lockfile_sha }}
         run: |
           set -euo pipefail
-          # Keyed on the RUN's date: the job runs weekly, so a month-scoped
-          # name would collide with the previous week's branch. The date is
+          # Keyed on the RUN's date: consumers run daily, so a month-scoped
+          # name would collide with the previous run's branch. The date is
           # the run's immutable created_at, NOT the wall clock — a rerun
           # after UTC midnight would otherwise compute a different name,
           # miss the earlier attempt's branch, and open a duplicate PR for
@@ -1028,6 +1029,78 @@ jobs:
             pr_opened_here=true
           fi
 
+          # Close the earlier batch PRs this one supersedes. Consumers run
+          # daily, and each batch is computed afresh from the default
+          # branch, so an earlier batch still open (blocked on a check, say)
+          # is only noise: left alone, one blocked batch grew a new open PR
+          # every day. A PR with any commit not authored by a bot (a hand
+          # fix pushed onto the batch branch, or an "Update branch" merge)
+          # stays open, since closing it would throw that work away. Every
+          # failure here is a warning, never a stop: today's PR is already
+          # open and still needs its checks report and arming below. Only
+          # OLDER batches are closed: a rerun of yesterday's run (its branch
+          # is dated by the run's created_at) must not close today's.
+          #
+          # batch_key orders batches by the date in the branch name, then
+          # by PR number: numbers only grow, while a branch name says
+          # nothing about order within a day (this step deletes a closed
+          # batch's branch, so a third run can reuse the plain-date name
+          # after a fallback). `$1` is the branch, `$2` the PR number. A
+          # name that is neither `deps/update-DATE` nor its same-day
+          # fallback `deps/update-DATE-runN-M` isn't a batch.
+          batch_key() {
+            local rest=${1#deps/update-} date
+            date=${rest:0:10}
+            rest=${rest:10}
+            [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+            [[ -z $rest || $rest =~ ^-run[0-9]+-[0-9]+$ ]] || return 1
+            [[ $2 =~ ^[0-9]+$ ]] || return 1
+            printf '%s-%012d' "$date" "$((10#$2))"
+          }
+          close_superseded() {
+            local olds old ref others key current
+            current=$(batch_key "$BRANCH" "$pr") || { echo "::warning::$BRANCH is not a batch branch name; closing no earlier batches."; return 0; }
+            if ! olds=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=${DEFAULT_BRANCH}&per_page=100" \
+              --jq '.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY and (.head.ref | startswith("deps/update-")) and .head.ref != env.BRANCH) | "\(.number) \(.head.ref)"'); then
+              echo "::warning::Could not list earlier batch PRs; any still open stay open."
+              return 0
+            fi
+            while read -r old ref; do
+              [ -n "$old" ] || continue
+              if ! key=$(batch_key "$ref" "$old") || [[ ! $key < $current ]]; then
+                continue
+              fi
+              # One line per commit, across every page. GitHub lists at most 250
+              # commits on a PR, so a longer one may hide a person's: keep it open.
+              if ! authors=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/$old/commits?per_page=100" \
+                --jq '.[] | if ((.author.login // "") | endswith("[bot]")) then "bot" else "person" end'); then
+                echo "::warning::Could not read the commits of PR #$old; leaving it open."
+                continue
+              fi
+              total=$(grep -c . <<<"$authors" || true)
+              others=$(grep -c '^person$' <<<"$authors" || true)
+              if [ "$total" -ge 250 ]; then
+                echo "PR #$old has more commits than GitHub lists, so it stays open beside #$pr." >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+              if [ "$others" != 0 ]; then
+                echo "PR #$old has commits not from a bot, so it stays open beside #$pr." >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+              if gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/$old/comments" \
+                   -f body="Superseded by #$pr, a newer batch." >/dev/null \
+                 && gh api -X PATCH "repos/${GITHUB_REPOSITORY}/pulls/$old" -f state=closed >/dev/null; then
+                echo "Closed PR #$old, superseded by #$pr." >> "$GITHUB_STEP_SUMMARY"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/$ref" >/dev/null \
+                  || echo "::warning::Closed PR #$old but could not delete its branch $ref."
+              else
+                echo "::warning::Could not close PR #$old, which #$pr supersedes."
+              fi
+            done <<< "$olds"
+          }
+          export BRANCH="$branch"
+          close_superseded
+
           # NONDEFAULT_TOKEN_USED says only that THIS invocation had a PAT
           # or minted App token available — not that the pull request open
           # above actually used it. An adopted rerun (adopt=true) reuses
@@ -1142,7 +1215,7 @@ jobs:
             echo '```'
             echo
             echo '---'
-            echo '_Opened by the weekly rust-update workflow._'
+            echo '_Opened by the daily rust-update workflow._'
           } > body.md
 
           # A transient API failure here must not strand the PR on its
