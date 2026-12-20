@@ -64,6 +64,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
+      issues: write
     # `inherit`, not a `secrets:` block naming the token: an environment
     # secret reaches a called workflow no other way. zizmor flags this
     # (secrets-inherit); allow it for this file in .github/zizmor.yml, with
