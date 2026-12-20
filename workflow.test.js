@@ -656,6 +656,33 @@ test("an empty commit-prefix leaves the title bare, with no leading space", () =
   assert.equal(runTitleBlock({ commitPrefix: "internal:" }), "internal: Update dependencies");
 });
 
+function runSubjectBlock({ commitPrefix, passed }) {
+  const script = `set -euo pipefail\n${extractTitleBlock(workflow)}\nprintf '%s' "$subject"\n`;
+  return execFileSync("bash", ["-c", script, "bash"], {
+    encoding: "utf8",
+    env: { ...process.env, COMMIT_PREFIX: commitPrefix ?? "", PASSED: passed ?? "true" },
+  });
+}
+
+test("the commit subject never carries the CHECKS FAILING marker, so a fixed batch merges clean", () => {
+  // A rebase merge keeps the commit subject. A batch fixed by hand after a
+  // red first run used to merge with "— CHECKS FAILING" still in its
+  // subject, and a consumer that ships subjects as release notes published
+  // it (snoozemo's Gradle batch, 2026-12-20). The marker belongs on the PR
+  // title; the subject is the same bare line whatever the verdict.
+  for (const passed of ["true", "false"]) {
+    assert.equal(runSubjectBlock({ commitPrefix: "", passed }), "Update dependencies");
+    assert.equal(runSubjectBlock({ commitPrefix: "internal:", passed }), "internal: Update dependencies");
+  }
+  assert.match(workflow, /git commit -q -m "\$subject"/, "the batch commit must use $subject, not the marked $title");
+  assert.doesNotMatch(workflow, /git commit -q -m "\$title"/);
+  assert.match(
+    workflow,
+    /git log -1 --format=%B FETCH_HEAD\)" = "\$subject"/,
+    "rerun adoption must compare the branch's commit message against $subject",
+  );
+});
+
 test("the title carries no run date", () => {
   // The title becomes the merge commit's subject, and a consumer that ships
   // commit subjects as release notes puts it in front of users — where a run
