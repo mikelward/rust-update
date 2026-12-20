@@ -1352,3 +1352,82 @@ jobs:
                 >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
+
+  # Tells the owner when the batch breaks, and says so once it works again.
+  # A failed scheduled run otherwise only shows as a red X on the Actions tab,
+  # and travelmo's batch failed every run for a month (2026-11) before anyone
+  # looked. One open issue per consumer, titled after the caller's workflow,
+  # @-mentioning and assigned to the repository owner: a new failure opens it
+  # (or comments on it while it is still open), and the first run that
+  # finishes cleanly closes it. Runs on GITHUB_TOKEN, so the caller has to
+  # grant `issues: write` alongside the other three (see README.md).
+  report:
+    needs: [update, publish]
+    # always(): a failure upstream is exactly when this job has to run. A
+    # cancelled run (stopped by hand, or a newer run took its place) says
+    # nothing about whether the batch works, so it neither opens nor closes
+    # anything.
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or close the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_RESULT: ${{ needs.update.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+        run: |
+          set -euo pipefail
+          title="$GITHUB_WORKFLOW is failing"
+          owner="$GITHUB_REPOSITORY_OWNER"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          # A job that timed out reports `cancelled` while the run itself was
+          # not (the `if:` above filters those), so treat it as a failure.
+          failed=""
+          case "$UPDATE_RESULT" in failure|cancelled) failed="update" ;; esac
+          case "$PUBLISH_RESULT" in failure|cancelled) failed="${failed:+$failed and }publish" ;; esac
+
+          # The open issue with this exact title, if any. Pull requests share
+          # the issues list, so skip them; jq --arg keeps a quote in the
+          # workflow's name from breaking the filter.
+          existing=""
+          page=1
+          while :; do
+            issues=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100&page=$page")
+            existing=$(printf '%s' "$issues" | jq -r --arg t "$title" \
+              'map(select(.pull_request == null and .title == $t)) | first | .number // empty')
+            if [ -n "$existing" ] || [ "$(printf '%s' "$issues" | jq length)" -lt 100 ]; then
+              break
+            fi
+            page=$((page + 1))
+          done
+
+          if [ -n "$failed" ]; then
+            if [ -n "$existing" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/issues/$existing/comments" \
+                -f body="@$owner it failed again (the $failed job): $run_url"
+              echo "Commented on #$existing." >> "$GITHUB_STEP_SUMMARY"
+            else
+              existing=$(gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" \
+                -f body="@$owner the dependency update failed (the $failed job): $run_url
+
+          This closes itself after the next run that succeeds." --jq '.number')
+              echo "Opened #$existing." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            # Assign separately, so an owner GitHub will not accept as an
+            # assignee (an organization) still gets the issue and the mention.
+            if ! gh api "repos/$GITHUB_REPOSITORY/issues/$existing/assignees" -f "assignees[]=$owner" > /dev/null; then
+              echo "::warning::Could not assign #$existing to @$owner."
+            fi
+          elif [ -n "$existing" ]; then
+            # Closing is housekeeping: a failure here must not turn a run that
+            # worked red, so warn instead.
+            if gh api "repos/$GITHUB_REPOSITORY/issues/$existing/comments" -f body="Fixed: $run_url succeeded." > /dev/null \
+              && gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" -f state=closed -f state_reason=completed > /dev/null; then
+              echo "Closed #$existing." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Could not close #$existing after a successful run."
+            fi
+          fi
