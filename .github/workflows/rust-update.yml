@@ -883,7 +883,7 @@ jobs:
           LOCKFILE_SHA: ${{ needs.update.outputs.lockfile_sha }}
         run: |
           set -euo pipefail
-          # Keyed on the RUN's date: consumers run daily, so a month-scoped
+          # Keyed on the RUN's date: consumers run often, so a month-scoped
           # name would collide with the previous run's branch. The date is
           # the run's immutable created_at, NOT the wall clock — a rerun
           # after UTC midnight would otherwise compute a different name,
@@ -1030,10 +1030,10 @@ jobs:
           fi
 
           # Close the earlier batch PRs this one supersedes. Consumers run
-          # daily, and each batch is computed afresh from the default
+          # often, and each batch is computed afresh from the default
           # branch, so an earlier batch still open (blocked on a check, say)
           # is only noise: left alone, one blocked batch grew a new open PR
-          # every day. A PR with any commit not authored by a bot (a hand
+          # every run. A PR with any commit not authored by a bot (a hand
           # fix pushed onto the batch branch, or an "Update branch" merge)
           # stays open, since closing it would throw that work away. Every
           # failure here is a warning, never a stop: today's PR is already
@@ -1215,7 +1215,7 @@ jobs:
             echo '```'
             echo
             echo '---'
-            echo '_Opened by the daily rust-update workflow._'
+            echo '_Opened by the scheduled rust-update workflow._'
           } > body.md
 
           # A transient API failure here must not strand the PR on its

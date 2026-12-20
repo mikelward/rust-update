@@ -1,6 +1,6 @@
 # rust-update
 
-Daily Cargo dependency batches for mikelward's Rust repos, as a reusable
+Scheduled Cargo dependency batches for mikelward's Rust repos, as a reusable
 GitHub Actions workflow — the Rust sibling of
 [npm-update](https://github.com/mikelward/npm-update) and
 [gradle-update](https://github.com/mikelward/gradle-update), for repos built
@@ -102,7 +102,7 @@ A consumer keeps one small caller workflow, e.g.
 name: Dependency update
 on:
   schedule:
-    - cron: '17 6 * * *'   # daily, off the congested top of the hour
+    - cron: '17 6 * * 3,6'   # Wednesdays and Saturdays; pick your own hour and minute, off the hour
   workflow_dispatch:
 permissions: {}
 concurrency:
