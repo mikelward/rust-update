@@ -913,7 +913,7 @@ jobs:
             verdict='All checks passed in the job that produced this branch.'
           fi
 
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           # Never force-push: the PR body tells reviewers to push fixes to
           # this branch. If today's branch already exists there are two
@@ -984,7 +984,7 @@ jobs:
                 fi
                 echo "Auto-merge on PR #$oldpr is confirmed disarmed — its branch is superseded by this run." >> "$GITHUB_STEP_SUMMARY"
               fi
-              branch="$branch-run${{ github.run_number }}-${{ github.run_attempt }}"
+              branch="$branch-run${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
               echo "Today's branch already exists with different content; using $branch instead." >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
