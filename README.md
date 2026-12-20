@@ -165,6 +165,14 @@ again — so the ruleset must require the consumer's real CI, whose
 `rust-toolchain.toml` pin is honored automatically: rustup installs the
 pinned toolchain on the first cargo invocation.
 
+## A batch whose checks fail
+
+Its PR is titled `Update dependencies — CHECKS FAILING` and waits for a
+person, but its commit is always plain `Update dependencies` (after any
+`commit-prefix`): a rebase merge keeps the commit subject, so once someone
+fixes the batch and merges it, no marker reaches `main` or the release
+notes.
+
 ## When a run fails
 
 A run that fails opens an issue titled after the caller's workflow (`rust update

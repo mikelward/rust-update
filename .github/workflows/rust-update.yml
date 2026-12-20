@@ -897,8 +897,17 @@ jobs:
 
           # An empty prefix means a bare subject — no stray leading space.
           #
-          # No date in the title, deliberately. The title becomes the merge
-          # commit's subject, and a consumer that ships commit subjects as
+          # The batch commit's subject is always the bare line, whatever the
+          # verdict; only the PR title carries the "— CHECKS FAILING" marker.
+          # A rebase merge keeps the commit subject, so a batch fixed by hand
+          # after a red first run used to merge with the marker still in its
+          # subject, and a consumer that ships subjects as release notes
+          # published it (snoozemo's Gradle batch, 2026-12-20). The title
+          # warns a reviewer; the subject is what lands on main.
+          subject="${COMMIT_PREFIX:+$COMMIT_PREFIX }Update dependencies"
+          #
+          # No date in the title or subject, deliberately. The subject
+          # becomes the merged commit's subject, and a consumer that ships commit subjects as
           # release notes puts that subject in front of users — where a run
           # date is the one part that varies and the one part a user cannot
           # act on, so it reads as a build stamp that leaked in. Nothing is
@@ -932,14 +941,14 @@ jobs:
             # must be exactly the lockfile, that lockfile must match the
             # verified fingerprint, the head must be exactly ONE commit past
             # the base — the shape this run's own earlier attempt pushed —
-            # AND that commit's entire message must be the title THIS run
+            # AND that commit's entire message must be the subject THIS run
             # intends to merge. The tree checks alone would also admit a
             # change-plus-revert history whose net diff is clean (a rebase
             # merge would replay those junk commits into main), and the
             # message check covers the channel the tree checks can't see: a
-            # rebase merge preserves the commit subject, so an earlier
-            # failing attempt's "— CHECKS FAILING" marker, or a message
-            # amended after the fact, must refuse adoption and take a fresh
+            # rebase merge preserves the commit subject, so a branch from
+            # before the subject stopped carrying the "— CHECKS FAILING"
+            # marker, or a message amended after the fact, must refuse adoption and take a fresh
             # branch with the right subject instead. (`-z` so a path git
             # would quote still compares literally; `cat-file --filters`,
             # not `git show`, so checkout filters cannot make the compared
@@ -947,7 +956,7 @@ jobs:
             diff_paths=$(git diff -z --name-only HEAD FETCH_HEAD | tr '\0' '\n' | sed '/^$/d')
             if [ "$diff_paths" = "$LOCKFILE" ] \
                && [ "$(git rev-list --count HEAD..FETCH_HEAD)" = "1" ] \
-               && [ "$(git log -1 --format=%B FETCH_HEAD)" = "$title" ] \
+               && [ "$(git log -1 --format=%B FETCH_HEAD)" = "$subject" ] \
                && [ "$(git cat-file --filters "FETCH_HEAD:$LOCKFILE" 2>/dev/null | sha256sum | cut -d' ' -f1)" = "$LOCKFILE_SHA" ]; then
               adopt=true
               # The exact commit adoption vouched for — auto-merge below is
@@ -999,7 +1008,7 @@ jobs:
             # naming the lockfile keeps that true even if it ever carries
             # more.
             git add -- "$LOCKFILE"
-            git commit -q -m "$title"
+            git commit -q -m "$subject"
             git push "$remote" "HEAD:refs/heads/$branch"
             validated_head=$(git rev-parse HEAD)
           fi
