@@ -62,15 +62,14 @@ on:
       ci-workflow:
         description: >-
           Workflow file to dispatch against the pushed branch, with a `pr`
-          input naming the pull request. A pull request this job opens
-          under GITHUB_TOKEN's identity DOES trigger a consumer's own
-          `on: pull_request` workflows, same as any other — but GitHub gates
-          that run pending manual approval, since GITHUB_TOKEN's identity
+          input naming the pull request. A pull request this job opens under
+          GITHUB_TOKEN's identity DOES trigger a consumer's own `on:
+          pull_request` workflows, same as any other — but GitHub gates that
+          run pending manual approval, since GITHUB_TOKEN's identity
           (`github-actions[bot]`) is not a repository collaborator; nothing
-          runs until someone clicks approve. Dispatch sidesteps the gate
-          (see docs/PAT.md or docs/GITHUB_APP.md for the version-controlled
-          fix: a real user or a GitHub App installation, either of which IS
-          a collaborator). It must carry
+          runs until someone clicks approve. Dispatch sidesteps the gate (see
+          docs/GITHUB_APP.md for the version-controlled fix: a GitHub App
+          installation, which IS a collaborator). It must carry
           `workflow_dispatch` on the default branch. Empty disables the
           dispatch.
         type: string
@@ -79,48 +78,15 @@ on:
         description: >-
           The deployment environment the publish job runs in, and so the
           environment whose secrets it can read. The batch credential —
-          RUST_UPDATE_PAT, or RUST_UPDATE_APP_ID plus
-          RUST_UPDATE_APP_PRIVATE_KEY — belongs there, not among the
-          repository's secrets: a repository secret passed to this workflow
-          reaches the runner of EVERY job in it, the update job included,
-          where build-script and proc-macro code runs with sudo, while an
-          environment secret reaches only the job that declares the
-          environment, and the update job never does. Pair it with
-          `secrets: inherit` on the caller; see docs/PAT.md.
+          UPDATE_APP_ID plus UPDATE_APP_PRIVATE_KEY, the pair every language's
+          batch shares — belongs there, not among the repository's secrets: a
+          repository secret passed to this workflow reaches the runner of EVERY
+          job in it, the update job included, where build-script and proc-macro
+          code runs with sudo, while an environment secret reaches only the job
+          that declares the environment, and the update job never does. Pair it
+          with `secrets: inherit` on the caller; see docs/GITHUB_APP.md.
         type: string
-        default: rust-update
-    # Passing a secret through this block is the LEGACY route — see the
-    # `environment` input above: a secret handed to the workflow this way
-    # reaches every job's runner, the untrusted update job included. Kept so
-    # a caller written before the environment existed keeps working; the
-    # publish job prefers the environment-scoped, hub-named secret whenever
-    # the caller passes `secrets: inherit`, and falls back to these.
-    secrets:
-      app-id:
-        description: >-
-          A GitHub App's ID, for minting a short-lived installation token to
-          push the branch and open the pull request with instead of
-          GITHUB_TOKEN — see docs/GITHUB_APP.md. Optional; omit both this
-          and app-private-key to keep using GITHUB_TOKEN. Providing one
-          without the other is refused: a partial credential mints no
-          token, and failing loudly beats silently falling back to the
-          weaker one.
-        required: false
-      app-private-key:
-        description: The App's private key (the full .pem contents), paired with app-id.
-        required: false
-      token:
-        description: >-
-          A personal access token to push the branch and open the pull
-          request with instead of GITHUB_TOKEN — see docs/PAT.md. Simpler
-          one-time setup than app-id/app-private-key, at the cost of tying
-          the weekly PR to a real user account rather than a scoped,
-          independently-revocable App installation; see docs/PAT.md's note
-          on reconsidering this once a repository takes external
-          contributions. Optional; omit to keep using GITHUB_TOKEN (or
-          app-id/app-private-key, if those are supplied instead). Takes
-          priority over app-id/app-private-key if both are set.
-        required: false
+        default: update
 
 # Explicitly empty, not omitted: the CALLER grants the real permissions
 # (contents: write, pull-requests: write, actions: write) and every job below
@@ -532,56 +498,43 @@ jobs:
     # scoped credential is never delivered to the update job's runner.
     environment: ${{ inputs.environment }}
     permissions:
-      # This block scopes only the job's own auto-generated GITHUB_TOKEN.
-      # When a consumer supplies app-id/app-private-key below, the token
-      # this job actually uses is a separate GitHub App installation token,
-      # and its effective access comes from the App's OWN permissions (set
-      # at installation — see docs/GITHUB_APP.md), not from this block. Kept
-      # in step with what GITHUB_TOKEN would need regardless, since a
-      # consumer that omits the secrets still runs on it.
+      # This block scopes only the job's own auto-generated GITHUB_TOKEN. When
+      # a consumer supplies the App credential below, the token this job
+      # actually uses is a separate GitHub App installation token, and its
+      # effective access comes from the App's OWN permissions (set at
+      # installation — see docs/GITHUB_APP.md), not from this block. Kept in
+      # step with what GITHUB_TOKEN would need regardless, since a consumer
+      # that omits the secrets still runs on it.
       contents: write
       pull-requests: write
       # Dispatching the consumer's CI on the pushed branch is a write to the
       # Actions API — granted HERE and not to the update job, so dependency
       # code can never start a workflow.
       actions: write
-    # Read once into env, not referenced as secrets.app-id / secrets.
-    # app-private-key directly in the if: conditions below — the secrets
-    # context is unavailable there for a reusable workflow's own
-    # workflow_call secrets, so an if: naming them outright would just
-    # never select the intended branch.
+    # Read into env because the secrets context is unavailable in the if:
+    # conditions below.
     env:
-      # The hub-named secret first — what `secrets: inherit` delivers from
-      # the environment above (or, until it is moved there, from the
-      # repository) — then the legacy explicitly-passed one.
-      APP_ID: ${{ secrets.RUST_UPDATE_APP_ID || secrets.app-id }}
-      APP_PRIVATE_KEY: ${{ secrets.RUST_UPDATE_APP_PRIVATE_KEY || secrets.app-private-key }}
-      PAT: ${{ secrets.RUST_UPDATE_PAT || secrets.token }}
+      # What `secrets: inherit` delivers from the environment above.
+      APP_ID: ${{ secrets.UPDATE_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.UPDATE_APP_PRIVATE_KEY }}
     steps:
       # A partial credential mints no token either way; refuse it explicitly
-      # rather than silently falling back to GITHUB_TOKEN, which would read
-      # as "the App is wired up" while actually still hitting the approval
-      # gate docs/GITHUB_APP.md describes. Skipped once a PAT is set: the
-      # PAT is then what GH_TOKEN falls back to, so a leftover half-removed
-      # app-id from a migration must not fail a run the PAT can still serve.
+      # rather than silently falling back to GITHUB_TOKEN, which would read as
+      # "the App is wired up" while actually still hitting the approval gate
+      # docs/GITHUB_APP.md describes.
       - name: Refuse a half-supplied App credential
-        if: env.PAT == '' && (env.APP_ID == '') != (env.APP_PRIVATE_KEY == '')
+        if: (env.APP_ID == '') != (env.APP_PRIVATE_KEY == '')
         run: |
-          echo "::error::app-id and app-private-key must both be set, or both left empty — one without the other mints no token."
+          echo "::error::UPDATE_APP_ID and UPDATE_APP_PRIVATE_KEY must both be set, or both left empty — one without the other mints no token."
           exit 1
 
       # Optional: a consumer that wired up docs/GITHUB_APP.md gets a
       # short-lived installation token here instead of GITHUB_TOKEN, so the
       # pull request this job opens is authored by a real collaborator and
-      # never trips the first-time-contributor approval gate on the
-      # consumer's own on: pull_request workflows — including this job's
-      # own dispatch fallback below, which the App token's identity being a
-      # real collaborator makes unnecessary. Not pinned by SHA yet — see
-      # TODO.md.
-      # The App takes priority over a PAT: a PAT expires, and a repository
-      # moved to the App can still hold the old one -- tried first, that dead
-      # PAT sent every batch to GITHUB_TOKEN, which may not open pull requests
-      # at all (five Gradle consumers, 2026-12-19).
+      # never trips the first-time-contributor approval gate on the consumer's
+      # own on: pull_request workflows — including this job's own dispatch
+      # fallback below, which the App token's identity being a real
+      # collaborator makes unnecessary. Not pinned by SHA yet — see TODO.md.
       - name: Mint a GitHub App installation token
         id: app-token
         if: env.APP_ID != '' && env.APP_PRIVATE_KEY != ''
@@ -795,20 +748,20 @@ jobs:
           cd -- "$(dirname -- "$LOCKFILE")"
           cargo metadata --locked --format-version 1 --manifest-path Cargo.toml > /dev/null
 
-      # A stored PAT expires or is revoked and nothing else here notices: from
-      # 2026-11-21 every consumer's batch died at its first push with "Invalid
-      # username or token", one red scheduled run a week that nobody read, and
-      # weeks of updates (security fixes included) never opened a PR (the
-      # npm-update twin found it). So ask GitHub first. A 401 means the
-      # credential itself is dead, and the batch falls back to GITHUB_TOKEN --
-      # whose PR the CI dispatch below already covers -- and says so at the
-      # top of the body. Anything else (a network or API failure) stops the
-      # run rather than guessing which credential to use.
+      # A stored credential expires or is revoked and nothing else here
+      # notices: from 2026-11-21 every consumer's batch died at its first push
+      # with "Invalid username or token", one red scheduled run a week that
+      # nobody read, and weeks of updates (security fixes included) never
+      # opened a PR (the npm-update twin found it). So ask GitHub first. A 401
+      # means the credential itself is dead, and the batch falls back to
+      # GITHUB_TOKEN -- whose PR the CI dispatch below already covers -- and
+      # says so at the top of the body. Anything else (a network or API
+      # failure) stops the run rather than guessing which credential to use.
       - name: Check the batch credential still works
         id: credential
-        if: env.PAT != '' || steps.app-token.outputs.token != ''
+        if: steps.app-token.outputs.token != ''
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || env.PAT }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -uo pipefail
           err=$(mktemp)
@@ -825,7 +778,7 @@ jobs:
 
       - name: Stop if the default branch moved while the checks ran
         env:
-          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (steps.app-token.outputs.token || env.PAT) || github.token }}
+          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && steps.app-token.outputs.token || github.token }}
           # Data, not script text — an apostrophe is legal in a git ref
           # name.
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -844,7 +797,7 @@ jobs:
 
       - name: Open the pull request
         env:
-          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && (steps.app-token.outputs.token || env.PAT) || github.token }}
+          GH_TOKEN: ${{ steps.credential.outputs.rejected != 'true' && steps.app-token.outputs.token || github.token }}
           LOCKFILE: ${{ inputs.lockfile }}
           # As a git pathspec the lockfile path is data too: `git add` with
           # a filename carrying pathspec syntax (`*`, `?`) would otherwise
@@ -854,14 +807,13 @@ jobs:
           # must never change what this write-enabled job executes.
           COMMIT_PREFIX: ${{ inputs.commit-prefix }}
           CI_WORKFLOW: ${{ inputs.ci-workflow }}
-          # Whether THIS run authored with a real collaborator's identity —
-          # a PAT or a minted App token — rather than GITHUB_TOKEN. Not
-          # whether the pull request it ends up using was actually opened
-          # with one. An adopted rerun can reuse a PR an earlier, default-
-          # token attempt opened; the script below derives the real
-          # nondefault_opened_pr from this plus whether it pushed or
-          # created the PR itself.
-          NONDEFAULT_TOKEN_USED: ${{ steps.credential.outputs.rejected != 'true' && (env.PAT != '' || steps.app-token.outputs.token != '') }}
+          # Whether THIS run authored with a real collaborator's identity — a
+          # minted App token — rather than GITHUB_TOKEN. Not whether the pull
+          # request it ends up using was actually opened with one. An adopted
+          # rerun can reuse a PR an earlier, default-token attempt opened; the
+          # script below derives the real nondefault_opened_pr from this plus
+          # whether it pushed or created the PR itself.
+          NONDEFAULT_TOKEN_USED: ${{ steps.credential.outputs.rejected != 'true' && steps.app-token.outputs.token != '' }}
           # A credential the check step found dead: the body says so, and
           # where to renew it.
           CREDENTIAL_REJECTED: ${{ steps.credential.outputs.rejected == 'true' }}
@@ -1013,20 +965,19 @@ jobs:
             validated_head=$(git rev-parse HEAD)
           fi
 
-          # A PR opened under GITHUB_TOKEN's identity DOES trigger a
-          # consumer's own `on: pull_request` workflows, same as any other —
-          # but GitHub gates that run pending manual approval, since
-          # GITHUB_TOKEN's identity (github-actions[bot]) is not a
-          # repository collaborator, and nothing runs until someone clicks
-          # approve (docs/PAT.md, docs/GITHUB_APP.md). Dispatch sidesteps the gate: ask
-          # for one explicitly against the branch just pushed, naming the PR
-          # so the consumer's CI can bind the run to it. Only a PR someone
-          # retargeted from the default branch is left alone and a fresh,
-          # correctly-based one opened beside it (GitHub allows one open PR
-          # per head+base pair, so the create succeeds) — the adoption
-          # checks above compared the branch's tree against that base, so a
-          # retargeted PR would otherwise merge the verified lockfile into a
-          # branch nobody validated against.
+          # A PR opened under GITHUB_TOKEN's identity DOES trigger a consumer's
+          # own `on: pull_request` workflows, same as any other — but GitHub
+          # gates that run pending manual approval, since GITHUB_TOKEN's
+          # identity (github-actions[bot]) is not a repository collaborator,
+          # and nothing runs until someone clicks approve (docs/GITHUB_APP.md).
+          # Dispatch sidesteps the gate: ask for one explicitly against the
+          # branch just pushed, naming the PR so the consumer's CI can bind the
+          # run to it. Only a PR someone retargeted from the default branch is
+          # left alone and a fresh, correctly-based one opened beside it
+          # (GitHub allows one open PR per head+base pair, so the create
+          # succeeds) — the adoption checks above compared the branch's tree
+          # against that base, so a retargeted PR would otherwise merge the
+          # verified lockfile into a branch nobody validated against.
           pr_opened_here=false
           pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?head=${GITHUB_REPOSITORY_OWNER}:${branch}&state=open" \
             --jq '[.[] | select(.base.ref == env.DEFAULT_BRANCH)][0].number // empty')
@@ -1110,18 +1061,18 @@ jobs:
           export BRANCH="$branch"
           close_superseded
 
-          # NONDEFAULT_TOKEN_USED says only that THIS invocation had a PAT
-          # or minted App token available — not that the pull request open
-          # above actually used it. An adopted rerun (adopt=true) reuses
-          # whatever PR an EARLIER attempt already opened, possibly under
-          # GITHUB_TOKEN if the credential was added between attempts, with
-          # no push and no `gh pr create` of its own to carry the real
-          # identity. Only trust the native trigger when this run itself did
-          # one of the two things that puts that identity on the wire:
-          # pushed the branch fresh (adopt != true, above) or created the
-          # pull request here (pr_opened_here). Otherwise fall back to
-          # dispatching same as the GITHUB_TOKEN case — a possibly-redundant
-          # CI run is far cheaper than one that silently never starts.
+          # NONDEFAULT_TOKEN_USED says only that THIS invocation had a minted
+          # App token available — not that the pull request open above actually
+          # used it. An adopted rerun (adopt=true) reuses whatever PR an
+          # EARLIER attempt already opened, possibly under GITHUB_TOKEN if the
+          # credential was added between attempts, with no push and no `gh pr
+          # create` of its own to carry the real identity. Only trust the
+          # native trigger when this run itself did one of the two things that
+          # puts that identity on the wire: pushed the branch fresh (adopt !=
+          # true, above) or created the pull request here (pr_opened_here).
+          # Otherwise fall back to dispatching same as the GITHUB_TOKEN case —
+          # a possibly-redundant CI run is far cheaper than one that silently
+          # never starts.
           nondefault_opened_pr=false
           if [ "$NONDEFAULT_TOKEN_USED" = 'true' ] && { [ "$adopt" != true ] || [ "$pr_opened_here" = true ]; }; then
             nondefault_opened_pr=true
@@ -1162,13 +1113,12 @@ jobs:
           ci_started=false
           if [ "$nondefault_opened_pr" != 'true' ] && [ -n "$CI_WORKFLOW" ]; then
             # GH_TOKEN overridden to $DEFAULT_TOKEN here too, same as the
-            # actions/runs read above: this branch runs whenever a PAT or
-            # App token was available but didn't open the PR (an adopted
-            # rerun of a default-token PR), so the ambient $GH_TOKEN can
-            # still be that credential — and docs/PAT.md and
-            # docs/GITHUB_APP.md both scope their credential to Contents +
-            # pull requests only, deliberately excluding Actions:write, so
-            # neither can dispatch a workflow.
+            # actions/runs read above: this branch runs whenever an App token
+            # was available but didn't open the PR (an adopted rerun of a
+            # default-token PR), so the ambient $GH_TOKEN can still be that
+            # credential — and docs/GITHUB_APP.md scopes it to Contents + pull
+            # requests only, deliberately excluding Actions:write, so it can't
+            # dispatch a workflow.
             if GH_TOKEN="$DEFAULT_TOKEN" gh workflow run "$CI_WORKFLOW" --ref "$branch" -f pr="$pr"; then
               ci_started=true
             else
@@ -1242,25 +1192,21 @@ jobs:
             echo "::warning::Could not publish the PR body for #$pr; it still carries the placeholder."
           fi
 
-          # mesh#533, the first PR this workflow ever opened under the
-          # App's identity, got no automatic Codex review — the connector's
-          # webhook trigger apparently doesn't fire for an App-authored PR
-          # the way it does for a human or GITHUB_TOKEN one. A required
-          # `codex` status that never gets set leaves the PR silently stuck
-          # until someone notices, which defeats the point of the merge
-          # gate, so nudge it explicitly whenever this run opened the PR
-          # under a non-default identity — a PAT's is a real user account
-          # rather than an App or a bot, so it likely gets the native
-          # trigger a human-opened PR does, but that's unconfirmed and the
-          # nudge is harmless when redundant, so it fires either way rather
-          # than betting the merge gate on an assumption. Retried like the
+          # mesh#533, the first PR this workflow ever opened under the App's
+          # identity, got no automatic Codex review — the connector's webhook
+          # trigger apparently doesn't fire for an App-authored PR the way it
+          # does for a human or GITHUB_TOKEN one. A required `codex` status
+          # that never gets set leaves the PR silently stuck until someone
+          # notices, which defeats the point of the merge gate, so nudge it
+          # explicitly whenever this run opened the PR under the App's
+          # identity. The nudge is harmless when redundant. Retried like the
           # body edit above: a rerun of THIS attempt doesn't get another
           # chance, since a later rerun adopts the existing PR (adopt=true,
-          # pr_opened_here=false) and nondefault_opened_pr goes false with
-          # it — so a nudge that never leaves this loop is not recoverable
-          # except by a human noticing and commenting manually. Harmless if
-          # Codex reacts on its own first either way — the nudge just asks
-          # for a second look.
+          # pr_opened_here=false) and nondefault_opened_pr goes false with it —
+          # so a nudge that never leaves this loop is not recoverable except by
+          # a human noticing and commenting manually. Harmless if Codex reacts
+          # on its own first either way — the nudge just asks for a second
+          # look.
           if [ "$nondefault_opened_pr" = 'true' ]; then
             nudged=false
             for _ in 1 2 3; do
@@ -1287,35 +1233,32 @@ jobs:
           # manual.
           #
           # And only where the ruleset requires branches up to date (strict
-          # required status checks). Auto-merge can fire long after this
-          # job ends, the base-moved check above ran once, and
-          # --match-head-commit closes only the ARMING-time race (a
-          # concurrent push between the fingerprint and this call) — it is
-          # not a binding stored on the auto-merge request, so it cannot
-          # veto a head that changes later. Without the strict policy, a
-          # base advancing while auto-merge waits would merge this lockfile
-          # against manifests it was never validated with. WITH it, the
-          # merge blocks until someone with write access updates the
-          # branch, and the merged tree must then pass the ruleset's
-          # required checks before auto-merge fires — the revalidation is
-          # the consumer's own required CI, which is why the ruleset must
-          # require it (`--locked` checks refuse a lockfile the updated
-          # manifests reject). A push by a user without write access
+          # required status checks). Auto-merge can fire long after this job
+          # ends, the base-moved check above ran once, and --match-head-commit
+          # closes only the ARMING-time race (a concurrent push between the
+          # fingerprint and this call) — it is not a binding stored on the
+          # auto-merge request, so it cannot veto a head that changes later.
+          # Without the strict policy, a base advancing while auto-merge waits
+          # would merge this lockfile against manifests it was never validated
+          # with. WITH it, the merge blocks until someone with write access
+          # updates the branch, and the merged tree must then pass the
+          # ruleset's required checks before auto-merge fires — the
+          # revalidation is the consumer's own required CI, which is why the
+          # ruleset must require it (`--locked` checks refuse a lockfile the
+          # updated manifests reject). A push by a user without write access
           # disables auto-merge outright, GitHub's own rule. The policy is
-          # verified rather than assumed, and an unreadable answer counts
-          # as absent: fail closed to a manual merge. (Effective rules come
-          # from the rulesets API; the ruleset is how these repos protect
-          # main.)
-          # The rules list is paginated; --paginate --slurp gathers every
-          # page into one array of pages, so a rule past page one cannot
-          # read as "policy absent". --slurp cannot combine with --jq (gh
-          # rejects the pair outright), so the query is a separate jq
-          # invocation. GH_TOKEN overridden to $DEFAULT_TOKEN here too, same
-          # as the Actions-API sites above: this is a read no write is
-          # riding on, and neither docs/PAT.md's nor docs/GITHUB_APP.md's
-          # credential is asked to cover it — a third permission
-          # (Administration: read) just for this one diagnostic query isn't
-          # worth the extra grant.
+          # verified rather than assumed, and an unreadable answer counts as
+          # absent: fail closed to a manual merge. (Effective rules come from
+          # the rulesets API; the ruleset is how these repos protect main.) The
+          # rules list is paginated; --paginate --slurp gathers every page into
+          # one array of pages, so a rule past page one cannot read as "policy
+          # absent". --slurp cannot combine with --jq (gh rejects the pair
+          # outright), so the query is a separate jq invocation. GH_TOKEN
+          # overridden to $DEFAULT_TOKEN here too, same as the Actions-API
+          # sites above: this is a read no write is riding on, and the
+          # credential docs/GITHUB_APP.md describes isn't asked to cover it — a
+          # third permission (Administration: read) just for this one
+          # diagnostic query isn't worth the extra grant.
           auto_merge=false
           strict=$(GH_TOKEN="$DEFAULT_TOKEN" gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/rules/branches/$(printf %s "$DEFAULT_BRANCH" | jq -sRr @uri)" \
             | jq '[.[][] | select(.type == "required_status_checks")
