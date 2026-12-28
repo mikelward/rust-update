@@ -21,10 +21,10 @@ test("declares one workflow-level concurrency group", () => {
   assert.equal(workflow.match(/^concurrency:/gm).length, 1);
 });
 
-test("groups a pull request by its number and main by commit", () => {
+test("groups a pull request by event and number, and main by commit", () => {
   assert.ok(
     block[1].includes(
-      `  group: ci-\${{ ${MAIN} && format('main-{0}', github.sha) || github.event.pull_request.number || github.ref }}\n`,
+      `  group: ci-\${{ ${MAIN} && format('main-{0}', github.sha) || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.ref) }}\n`,
     ),
   );
 });
