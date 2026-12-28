@@ -107,7 +107,7 @@ function openPr(env) {
       REVIEW_FLAGGED: "false",
       NONDEFAULT_TOKEN_USED: "true",
       CREDENTIAL_REJECTED: "false",
-      CREDENTIAL_ENVIRONMENT: "rust-update",
+      CREDENTIAL_ENVIRONMENT: "update",
       ADOPT: "false",
       ...env,
     });
@@ -153,7 +153,7 @@ test("any other error checking the credential stops the run", () => {
 });
 
 test("every step that used the stored credential skips it once the check finds it dead", () => {
-  assert.doesNotMatch(workflow, /GH_TOKEN: \$\{\{ env\.PAT \|\| steps\.app-token\.outputs\.token \|\| github\.token \}\}/);
+  assert.doesNotMatch(workflow, /GH_TOKEN: \$\{\{ steps\.app-token\.outputs\.token \|\| github\.token \}\}/);
   const credential = workflow.indexOf("- name: Check the batch credential still works");
   const firstUse = workflow.indexOf("steps.credential.outputs.rejected");
   assert.ok(credential !== -1 && credential < firstUse, "the check must run before the first step that reads its answer");
@@ -163,7 +163,7 @@ test("a rejected credential is named at the top of the body, with where to renew
   const r = openPr({ CREDENTIAL_REJECTED: "true", NONDEFAULT_TOKEN_USED: "false" });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.body, /^> \[!WARNING\]\n> \*\*The batch credential has expired or been revoked\*\*/);
-  assert.match(r.body, /`rust-update` environment/);
+  assert.match(r.body, /`update` environment/);
 });
 
 test("a working credential adds no warning", () => {

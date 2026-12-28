@@ -1,9 +1,6 @@
 # Running the weekly batch as a GitHub App, not the default token
 
-**Not the currently used path.** `docs/PAT.md` covers the same problem with
-a simpler one-time setup while every consumer is single-owner; see this
-repository's `TODO.md` for why this App path is the one to come back to
-once a repository takes external contributions.
+The fleet's batches run as the shared `mikelward-update` App.
 
 ## The problem this solves
 
@@ -63,9 +60,9 @@ run was clicked "approve" and trusting it forever after.
    the account → select repositories → choose `root` and `mesh` explicitly
    rather than "All repositories", so adding a new repository to the
    account never silently grants this App access to it.
-5. **Add two secrets to each consumer repository's `rust-update` environment**
-   (Settings → Environments → `rust-update` → Environment secrets; or, from
-   mikelward/repo, `repo secrets --name NAME --env rust-update --file PATH
+5. **Add two secrets to each consumer repository's `update` environment**
+   (Settings → Environments → `update` → Environment secrets; or, from
+   mikelward/repo, `repo secrets --name NAME --env update --file PATH
    OWNER/REPO...` once per secret, which creates the environment when it is
    missing) — repeated per repository because a personal GitHub account has
    no account-wide secret store the way an organization does, and as
@@ -74,14 +71,17 @@ run was clicked "approve" and trusting it forever after.
    update job included, where build-script and proc-macro code runs with sudo,
    while an environment secret reaches only the job that declares the
    environment, and only the publish job does:
-   - `RUST_UPDATE_APP_ID` — the numeric App ID from step 3.
-   - `RUST_UPDATE_APP_PRIVATE_KEY` — the full contents of the `.pem` file
+   - `UPDATE_APP_ID` — the numeric App ID from step 3.
+   - `UPDATE_APP_PRIVATE_KEY` — the full contents of the `.pem` file
      from step 2, unmodified (`-----BEGIN RSA PRIVATE KEY-----` line and
      all).
 
+   Every language's batch reads these two, so a repository with several needs one
+   pair. `repo setup --credential` in mikelward/repo places them.
+
 ## What the consumer's caller workflow passes
 
-The publish job reads both from the `rust-update` environment when the caller
+The publish job reads both from the `update` environment when the caller
 passes `secrets: inherit` — the only way an environment secret can reach a
 called workflow. A consumer opts in like this:
 
@@ -97,8 +97,7 @@ jobs:
     # `inherit`, not a `secrets:` block naming the pair: an environment
     # secret reaches a called workflow no other way. zizmor flags this
     # (secrets-inherit); allow it for this file in .github/zizmor.yml, with
-    # this reason. The older `secrets: app-id: ...` block still works but
-    # delivers the key to every job's runner.
+    # this reason.
     secrets: inherit
     with:
       # ...existing inputs...
