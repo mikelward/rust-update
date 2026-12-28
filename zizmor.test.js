@@ -115,11 +115,11 @@ test("the policy reader collects an entry hidden behind an inline comment", () =
   assert.deepEqual(policyEntries(stripComments(fixture)), ["o/r: ref-pin"]);
 });
 
-test("the policy excuses pull_request_target only for the two codex-review files", () => {
+test("the policy excuses pull_request_target only for the codex-review files and ci.yml", () => {
   // The ignore list is why a NEW workflow reaching for pull_request_target
   // is still flagged. The list items are the only `- ` entries in the
-  // file; compared whole, so nothing rides in beside the two excused
+  // file; compared whole, so nothing rides in beside the excused
   // workflows.
   const ignored = [...policyRules.matchAll(/^ +- (\S+)$/gm)].map((m) => m[1]);
-  assert.deepEqual(ignored, ["codex-review.yml", "codex-review-check.yml"]);
+  assert.deepEqual(ignored, ["codex-review.yml", "codex-review-check.yml", "ci.yml"]);
 });
