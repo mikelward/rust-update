@@ -3,9 +3,9 @@
 // missing on a head, and one that cancels nothing quietly doubles every
 // push's runs; neither turns any job red.
 //
-// Read as regexes over YAML, the same tradeoff workflow-check-rename.test.js
-// makes: this repository has no dependencies by design, so the exact lines a
-// human wrote are pinned, after asserting the block is there at all.
+// Read as regexes over YAML: this repository has no dependencies by design,
+// so the exact lines a human wrote are pinned, after asserting the block is
+// there at all.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
