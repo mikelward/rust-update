@@ -6,9 +6,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   API_URL,
   blockersFrom,
+  cargoRunner,
   CRATES_IO_SOURCE,
   INDEX_URL,
   compareSemver,
@@ -2758,4 +2762,40 @@ test("operator-plus-wildcard requirements are partial versions, as Cargo reads t
   assert.equal(reqMatches("<=1.2.*", "1.3.0"), false);
   assert.equal(reqMatches(">=*", "1.0.0"), null);
   assert.equal(reqMatches("1.*.2", "1.0.2"), null);
+});
+
+// ---------------------------------------------------------------------------
+// The real cargo runner, against a stand-in `cargo` on PATH.
+// ---------------------------------------------------------------------------
+
+const withCargo = (script, run) => {
+  const dir = mkdtempSync(join(tmpdir(), "rust-update-cargo-"));
+  const path = process.env.PATH;
+  try {
+    writeFileSync(join(dir, "cargo"), `#!${process.execPath}\n${script}\n`);
+    chmodSync(join(dir, "cargo"), 0o755);
+    process.env.PATH = `${dir}:${path}`;
+    return run(cargoRunner(dir));
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("cargo output past Node's 1 MiB default is a success, as a large workspace's metadata is", () => {
+  const size = 3 * 1024 * 1024;
+  const result = withCargo(
+    `process.stdout.write("x".repeat(${size}));`,
+    (runCargo) => runCargo(["metadata"]),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.output.length, size);
+});
+
+test("a cargo that fails is still a failure, with both streams reported", () => {
+  const result = withCargo(
+    'process.stdout.write("out "); process.stderr.write("err"); process.exitCode = 101;',
+    (runCargo) => runCargo(["metadata"]),
+  );
+  assert.deepEqual(result, { ok: false, output: "out err" });
 });

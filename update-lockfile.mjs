@@ -1974,25 +1974,31 @@ export const httpsFetcher = async (url, init) => {
   }
 };
 
+// Runs the consumer's cargo in `dir`, returning everything it printed.
+export const cargoRunner = (dir) => (cargoArgs) => {
+  try {
+    // Both streams captured: cargo reports to stderr, and a failure's
+    // explanation must reach the report rather than the void. No cap on the
+    // size: Node's default of 1 MiB kills the child, which reads as cargo
+    // refusing, and `cargo metadata` on a large workspace prints more.
+    const output = execFileSync("cargo", cargoArgs, {
+      cwd: dir,
+      encoding: "utf8",
+      maxBuffer: Infinity,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { ok: true, output };
+  } catch (e) {
+    return { ok: false, output: `${e.stdout ?? ""}${e.stderr ?? ""}` || String(e) };
+  }
+};
+
 const main = async () => {
   const args = parseArgs(process.argv.slice(2));
   const dir = dirname(args.lockfile) || ".";
   const readLockfile = () => readFileSync(args.lockfile, "utf8");
   const writeLockfile = (text) => writeFileSync(args.lockfile, text);
-  const runCargo = (cargoArgs) => {
-    try {
-      // Both streams captured: cargo reports to stderr, and a failure's
-      // explanation must reach the report rather than the void.
-      const output = execFileSync("cargo", cargoArgs, {
-        cwd: dir,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      return { ok: true, output };
-    } catch (e) {
-      return { ok: false, output: `${e.stdout ?? ""}${e.stderr ?? ""}` || String(e) };
-    }
-  };
+  const runCargo = cargoRunner(dir);
 
   const before = readLockfile();
   let report;
