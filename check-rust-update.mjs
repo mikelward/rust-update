@@ -557,7 +557,10 @@ const main = async () => {
     throw new Error("--cooldown-days must be a non-negative number");
   }
 
-  const oldText = execFileSync("git", ["show", `HEAD:${lockfile}`], { encoding: "utf8" });
+  const oldText = execFileSync("git", ["show", `HEAD:${lockfile}`], {
+    encoding: "utf8",
+    maxBuffer: Infinity,
+  });
   const newText = readFileSync(lockfile, "utf8");
   const result = validateLockfileUpdate(oldText, newText);
   if (!result.ok) {
