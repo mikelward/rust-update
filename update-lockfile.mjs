@@ -24,6 +24,8 @@
 //     younger than the window is deferred in favor of the next-newest
 //     eligible release, so a compromised release has time to be yanked before
 //     an unattended job takes it. Publish dates come from the crates.io API.
+//     Crates that pin each other exactly are put back together, in one edit
+//     of the lockfile that cargo then resolves.
 //   - No transitive majors. A changed dependency's own new requirement can
 //     drag one of ITS dependencies across a semver-incompatible boundary
 //     (Cargo's caret rule: new major, or new minor at 0.x) with nothing in
@@ -766,6 +768,37 @@ export const restoreLockfileEdges = (text, edits) => {
   return lines.join("\n");
 };
 
+// Replaces whole `[[package]]` blocks: each swap's block in `text` (found by
+// the 1-indexed header line the parser records) becomes the block at
+// `fromLine` in `fromText`. Used to put an exact-pinned family back in one
+// step, which `cargo update --precise` cannot express; cargo then resolves
+// the result, so an inconsistent swap is refused rather than shipped.
+export const swapLockfilePackages = (text, fromText, swaps) => {
+  const blockAt = (lines, line) => {
+    if (lines[line - 1] !== "[[package]]") {
+      throw new Error(`swap: no package block at line ${line}`);
+    }
+    let end = line;
+    while (end < lines.length && lines[end] !== "") end++;
+    return { start: line - 1, end };
+  };
+  const lines = text.split("\n");
+  const fromLines = fromText.split("\n");
+  // Bottom up, so a block of another length leaves the lines above it alone.
+  for (const { line, fromLine } of [...swaps].sort((a, b) => b.line - a.line)) {
+    const to = blockAt(lines, line);
+    const from = blockAt(fromLines, fromLine);
+    lines.splice(to.start, to.end - to.start, ...fromLines.slice(from.start, from.end));
+  }
+  return lines.join("\n");
+};
+
+// The version an exact requirement names (`=1.2.3`), or null for any other.
+const exactVersionOf = (req) => {
+  const m = /^\s*=\s*(\S+)\s*$/.exec(String(req ?? ""));
+  return m !== null && parseSemver(m[1]) !== null ? m[1] : null;
+};
+
 // Runs `cargo update`, then enforces the cooldown and the no-transitive-
 // majors rule by pinning offenders back, then derives the report. Effects
 // are injected: `readLockfile` returns the current lockfile text,
@@ -886,7 +919,7 @@ export const updateLockfile = async ({
     // that settles with no pin gets to make its blocks final.
     const roundBlocking = [];
     const block = (why) => roundBlocking.push(why);
-    // Returns `false` when no pin landed, otherwise `{ reached, via? }`.
+    // Returns `false` when no pin landed, otherwise `{ reached, via?, family? }`.
     //
     // The two facts are separate and every caller needs the right one.
     // Truthy means A PIN LANDED: the graph has moved, so the round is over
@@ -928,7 +961,96 @@ export const updateLockfile = async ({
       return connected.length === 0 ? byNameVersion : connected;
     };
 
-    const pin = (pkg, to, why) => {
+    // The packages this batch moved that can only move together with `pkg`:
+    // everything reachable from it over exact `=` requirements between moved
+    // packages, in either direction, at the versions before or after the
+    // move. The requirements come from the registry index, since a lockfile
+    // does not record them, and count only where the lockfile has the edge: an
+    // optional dependency nobody turned on ties nothing together. A crate whose index cannot be read adds no links;
+    // the swap is then short, cargo refuses it, and the batch blocks as it
+    // would have.
+    const exactFamilyOf = async (pkg) => {
+      const moved = diff.changed.filter((c) => c.after.source === CRATES_IO_SOURCE);
+      const start = moved.find((c) => idOf(c.after) === idOf(pkg));
+      if (start === undefined) return [];
+      const links = new Map(moved.map((c) => [c, new Set()]));
+      for (const c of moved) {
+        const { versions } = await crateIndex(c.name);
+        for (const [side, lock] of [["before", oldLock], ["after", newLock]]) {
+          const record = versions.find((v) => v.vers === c[side].version);
+          const edges = new Set(
+            (c[side].dependencies ?? []).flatMap((ref) => resolveDepRef(lock.packages, ref)).map(idOf),
+          );
+          for (const d of record?.deps ?? []) {
+            const exact = exactVersionOf(d.req);
+            if (exact === null || d.kind === "dev") continue;
+            const other = moved.find(
+              (o) =>
+                o.name === (d.package ?? d.name) &&
+                o[side].version === exact &&
+                edges.has(idOf(o[side])),
+            );
+            if (other === undefined || other === c) continue;
+            links.get(c).add(other);
+            links.get(other).add(c);
+          }
+        }
+      }
+      const family = new Set([start]);
+      for (const c of family) for (const o of links.get(c)) family.add(o);
+      return [...family];
+    };
+
+    // Puts an exact-pinned family back to the versions it started from, all at
+    // once. The ancestor walk moves one package per cargo call, which unwinds a
+    // chain but not two siblings that both require a third exactly: js-sys is
+    // held by web-sys and wasm-bindgen-futures, and reverting either one is
+    // refused on account of the other. Returns what `pin` returns, with the
+    // `family` that went back, or false with the lockfile as it was.
+    const revertFamily = async (pkg, to, trail) => {
+      const family = await exactFamilyOf(pkg);
+      if (family.length < 2) return false;
+      const names = family.map((c) => `${c.name}@${c.from}`).sort().join(", ");
+      if (refused.has(names)) {
+        trail.push(`reverting its exact-pinned family together (${names}) — already refused this round`);
+        return false;
+      }
+      const text = readLockfile();
+      writeLockfile(
+        swapLockfilePackages(
+          text,
+          oldText,
+          family.map((c) => ({ line: c.after.line, fromLine: c.before.line })),
+        ),
+      );
+      // Re-resolves with every other package locked where it is, so cargo
+      // either accepts the family or says what else holds it.
+      const result = runCargo(["update", "--workspace"]);
+      const settled = result.ok ? parseLockfile(readLockfile()) : null;
+      const landed =
+        settled !== null &&
+        settled.errors.length === 0 &&
+        family.every((c) =>
+          settled.packages.some((o) => isAt(o, sourceIdentityOf(c.before.source), c.name, c.from)),
+        );
+      if (!landed) {
+        writeLockfile(text);
+        refused.set(names, result.output);
+        trail.push(
+          `reverting its exact-pinned family together (${names}) also failed:\n` +
+            (result.ok ? "cargo moved part of it forward again" : result.output),
+        );
+        return false;
+      }
+      for (const c of family) {
+        applied.add(`${specFor(c.after)}@${c.from}`);
+        pinnedHere.add(slotOf(c.before, c.from));
+      }
+      acted = true;
+      return { reached: family.some((c) => c.name === pkg.name && c.from === to), family };
+    };
+
+    const pin = async (pkg, to, why) => {
       // The package, not a formatted spec: the spec is derived here so the
       // identity stays available. Parsing it back out of the string lost the
       // source, and two packages can share a name — `groupByCompat` and
@@ -1120,6 +1242,8 @@ export const updateLockfile = async ({
         ...(tried.length > 0 ? ["the ancestors cargo named were tried too:", ...tried] : []),
         ...(skipped.length > 0 ? ["ancestors cargo named that could not be pinned:", ...skipped] : []),
       ];
+      const together = await revertFamily(pkg, to, trail);
+      if (together) return together;
       block(
         `${why} — and pinning ${spec} back to ${to} failed:\n${result.output}` +
           (trail.length > 0 ? `\n${trail.join("\n")}` : ""),
@@ -1176,7 +1300,7 @@ export const updateLockfile = async ({
       const target = registry
         ? pair.before.version
         : ((pair.before.source ?? "").split("#")[1] ?? pair.before.version);
-      const outcome = pin(pair.after, target, why);
+      const outcome = await pin(pair.after, target, why);
       if (outcome) {
         if (outcome.reached)
           restored.push({
@@ -1229,7 +1353,7 @@ export const updateLockfile = async ({
       const target = registry
         ? back.version
         : ((back.source ?? "").split("#")[1] ?? back.version);
-      const outcome = pin(a, target, why);
+      const outcome = await pin(a, target, why);
       if (outcome) {
         if (outcome.reached)
           restored.push({ source: sourceIdentityOf(a.source), name: a.name, to: target });
@@ -1404,7 +1528,7 @@ export const updateLockfile = async ({
       }
     }
     for (const m of moverPins.values()) {
-      const outcome = pin(m.pkg, m.to, m.why);
+      const outcome = await pin(m.pkg, m.to, m.why);
       if (!outcome) continue;
       // An ancestor pin reached the same result by a different route, so the
       // report says so: the reader is owed the package that actually stayed
@@ -1462,7 +1586,22 @@ export const updateLockfile = async ({
         // the batch, and a deferral line for a package still sitting at the
         // version the cooldown rejected tells the reader the opposite of
         // what happened.
-        const outcome = pin(c.after, target, firstReason);
+        const outcome = await pin(c.after, target, firstReason);
+        if (outcome && outcome.family !== undefined) {
+          // The whole family went back to where it started, which may be
+          // further than `target`, and every member is owed its line: most
+          // were never looked at themselves.
+          for (const m of outcome.family) {
+            cooldown.push({
+              source: sourceIdentityOf(m.before.source),
+              name: m.name,
+              from: m.from,
+              to: null,
+              reasons: m.name === c.name ? [firstReason, ...reasons] : [`has to match \`${c.name}\` exactly`],
+            });
+          }
+          break; // one pin per round
+        }
         if (outcome) {
           if (outcome.reached) {
             cooldown.push({
@@ -1509,7 +1648,7 @@ export const updateLockfile = async ({
           );
           continue;
         }
-        const outcome = pin(a, candidate, firstReason);
+        const outcome = await pin(a, candidate, firstReason);
         if (outcome) {
           if (outcome.reached) {
             cooldown.push({

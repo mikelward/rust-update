@@ -101,7 +101,7 @@ const makeFetcher = (crates) => {
 // `--precise` rewrites one package's version in place (checksum too, as the
 // real one does). `refuse` lets a test model the resolver rejecting a pin;
 // `onPrecise` lets one model a pin that reshapes the graph.
-const makeCargo = (state, { updated, refuse, onPrecise, onMetadata } = {}) => {
+const makeCargo = (state, { updated, refuse, onPrecise, onMetadata, onWorkspace } = {}) => {
   const calls = [];
   const runCargo = (args) => {
     calls.push(args.join(" "));
@@ -114,6 +114,10 @@ const makeCargo = (state, { updated, refuse, onPrecise, onMetadata } = {}) => {
       // lockfile is still a resolution it would produce. A test decides the
       // verdict against the current text; the default accepts.
       return onMetadata ? onMetadata(state.text) : { ok: true, output: "" };
+    }
+    if (args[0] === "update" && args[1] === "--workspace") {
+      // The family revert: cargo re-resolves around a hand-swapped lockfile.
+      return onWorkspace ? onWorkspace(state.text) : { ok: true, output: "" };
     }
     if (args[0] === "update" && args[2] === "--precise") {
       const spec = args[1];
@@ -689,6 +693,103 @@ test("the ancestor walk keeps climbing when the first ancestor is pinned exactly
     from: "3.1.0",
     to: "3.0.0",
   });
+});
+
+// js-sys, web-sys and wasm-bindgen-futures in miniature: `left` and `right`
+// each require `m` exactly, so no one of the three moves without the others.
+// `z` moved in the same batch and has nothing to do with them.
+const exactFamily = () => {
+  const lock = (v, z) =>
+    renderLock([
+      { name: "app", version: "0.0.0", deps: ["left", "right", "z"] },
+      reg({ name: "left", version: v, deps: ["m"] }),
+      reg({ name: "m", version: v, deps: v === "1.0.0" ? [] : ["z"] }),
+      reg({ name: "right", version: v, deps: ["m"] }),
+      reg({ name: "z", version: z }),
+    ]);
+  const pins = (v) => ({ vers: v, deps: [{ name: "m", req: `=${v}`, kind: "normal" }] });
+  const dates = { "1.0.0": OLD_DATE, "1.1.0": FRESH_DATE };
+  return {
+    before: lock("1.0.0", "3.0.0"),
+    after: lock("1.1.0", "3.1.0"),
+    reverted: lock("1.0.0", "3.1.0"),
+    crates: {
+      left: { versions: [pins("1.0.0"), pins("1.1.0")], dates },
+      right: { versions: [pins("1.0.0"), pins("1.1.0")], dates },
+      m: { versions: [{ vers: "1.0.0" }, { vers: "1.1.0" }], dates },
+      z: { versions: [{ vers: "3.0.0" }, { vers: "3.1.0" }], dates: { "3.1.0": OLD_DATE } },
+    },
+    // What cargo says: m is held by left, and left by right.
+    refuse: (name) =>
+      (name === "m" && "required by package `left v1.1.0`") ||
+      (name === "left" && "required by package `right v1.1.0`") ||
+      (name === "right" && "required by package `right v1.0.0`"),
+  };
+};
+
+test("packages that pin each other exactly are held back together", async () => {
+  const f = exactFamily();
+  const state = { text: f.before };
+  const { result, cargo } = runUpdate(state, { updated: f.after, refuse: f.refuse }, f.crates);
+  const report = await result;
+  assert.deepEqual(report.blocking, []);
+  // All three back, and the unrelated update kept.
+  assert.equal(state.text, f.reverted);
+  assert.deepEqual(report.changes.map((c) => `${c.name} ${c.from}->${c.to}`), ["z 3.0.0->3.1.0"]);
+  assert.equal(cargo.calls.filter((c) => c === "update --workspace").length, 1);
+  const markdown = reportMarkdown(report);
+  for (const name of ["left", "m", "right"]) {
+    assert.equal(markdown.match(new RegExp(`^- \`${name}\` stays at 1\\.0\\.0:`, "gm"))?.length, 1, name);
+  }
+  assert.match(markdown, /has to match `left` exactly/);
+});
+
+test("an exact requirement the lockfile does not use pulls nothing into the family", async () => {
+  // `right` can depend on z exactly, behind a feature nobody turned on. z is
+  // in the lockfile for app's sake, so its update has nothing to do with them.
+  const f = exactFamily();
+  f.crates.right.versions.forEach((v, i) =>
+    v.deps.push({ name: "z", req: `=3.${i}.0`, kind: "normal", optional: true }),
+  );
+  const state = { text: f.before };
+  const { result } = runUpdate(state, { updated: f.after, refuse: f.refuse }, f.crates);
+  const report = await result;
+  assert.deepEqual(report.blocking, []);
+  assert.equal(state.text, f.reverted);
+});
+
+test("a family cargo will not take back blocks the batch and leaves no partial revert", async () => {
+  for (const [shape, onWorkspace] of [
+    ["refused", () => ({ ok: false, output: "error: something else needs left 1.1.0" })],
+    // Accepted, but resolved forward again: the cooldown would not be kept.
+    ["moved forward again", (state, f) => ((state.text = f.after), { ok: true, output: "" })],
+  ]) {
+    const f = exactFamily();
+    const state = { text: f.before };
+    const { result, cargo } = runUpdate(
+      state,
+      { updated: f.after, refuse: f.refuse, onWorkspace: () => onWorkspace(state, f) },
+      f.crates,
+    );
+    const report = await result;
+    assert.ok(report.blocking.length > 0, shape);
+    assert.match(report.blocking[0], /reverting its exact-pinned family together/, shape);
+    assert.equal(state.text, f.after, shape);
+    // One family, one attempt, however many of its members are too new.
+    assert.equal(cargo.calls.filter((c) => c === "update --workspace").length, 1, shape);
+  }
+});
+
+test("a package held by an ordinary range is not treated as an exact family", async () => {
+  const f = exactFamily();
+  for (const name of ["left", "right"]) {
+    for (const v of f.crates[name].versions) v.deps[0].req = `^${v.vers}`;
+  }
+  const state = { text: f.before };
+  const { result, cargo } = runUpdate(state, { updated: f.after, refuse: f.refuse }, f.crates);
+  const report = await result;
+  assert.ok(report.blocking.length > 0);
+  assert.ok(!cargo.calls.includes("update --workspace"));
 });
 
 test("an ancestor this batch did not move is not pinned, and the batch still blocks", async () => {

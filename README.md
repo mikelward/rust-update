@@ -44,6 +44,8 @@ leaves one open PR rather than one a day.
   one, so a compromised release has time to be yanked before an unattended
   job takes it. Publish dates come from the crates.io API; version lists,
   yank status and checksums from the sparse index.
+  Crates that pin each other exactly (`wasm-bindgen` and its family) stay
+  back together when one of them is too new.
 - **Stable only.** A pre-release never enters a batch; a pre-release the
   consumer already pins is left alone and reported as unmanaged, as are git
   dependencies and anything not from crates.io — and left alone is enforced:
