@@ -37,6 +37,11 @@ Recorded at creation (2026-08-18) so they get a human look:
   out. Alternative: revert only the top-level bump that dragged it in and
   retry — smarter, unimplemented, and the failure mode of the simple
   version is a missed week, not a bad publish.
+- **Packages that pin each other exactly go back to where they started**
+  (2027-01-02), rather than to the newest release outside the cooldown, when
+  one is too new and no single pin works (js-sys, web-sys and
+  wasm-bindgen-futures). Alternative: search for the newest set of matching
+  older releases, for a case that is rare and catches up on the next run.
 - **Default checks are `cargo test --locked`** — consumers override
   (root: `make test`; mesh adds clippy). `--locked` so a check cannot
   quietly re-resolve what the engine settled.
